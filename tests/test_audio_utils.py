@@ -12,7 +12,7 @@ import os
 import numpy as np
 import pytest
 
-from audio_utils import to_mono, load_audio
+from audio_utils import to_mono, resample_waveform, prepare_waveform, load_audio
 
 
 class TestToMono:
@@ -46,6 +46,70 @@ class TestToMono:
         """Unexpected dimensionality should raise rather than corrupt data."""
         with pytest.raises(ValueError):
             to_mono(np.zeros((2, 2, 2), dtype=np.float32))
+
+
+class TestResampleWaveform:
+    """Tests for the mono-only resampler."""
+
+    def test_no_op_when_rates_match(self):
+        """Equal rates return the same samples as a contiguous float32 copy."""
+        signal = np.array([0.1, -0.2, 0.3, -0.4], dtype=np.float32)
+        result = resample_waveform(signal, 16000, 16000)
+        assert result.dtype == np.float32
+        np.testing.assert_allclose(result, signal)
+
+    def test_no_op_returns_independent_copy(self):
+        """The no-op path must not alias the caller's array."""
+        signal = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+        result = resample_waveform(signal, 16000, 16000)
+        result[0] = 9.0
+        assert signal[0] == np.float32(0.1)  # caller's input untouched
+
+    def test_upsample_doubles_length(self):
+        """8k -> 16k roughly doubles the sample count and stays 1-D."""
+        signal = np.sin(np.linspace(0, 6.28, 8000)).astype(np.float32) * 0.5
+        result = resample_waveform(signal, 8000, 16000)
+        assert result.ndim == 1
+        assert result.dtype == np.float32
+        assert abs(len(result) / len(signal) - 2.0) < 0.05
+
+    def test_downsample_halves_length(self):
+        """16k -> 8k roughly halves the sample count."""
+        signal = np.sin(np.linspace(0, 6.28, 16000)).astype(np.float32) * 0.5
+        result = resample_waveform(signal, 16000, 8000)
+        assert abs(len(result) / len(signal) - 0.5) < 0.05
+
+
+class TestPrepareWaveform:
+    """Tests for the in-memory mono -> resample pipeline (load_audio's core)."""
+
+    def test_mono_16k_passthrough(self):
+        """Mono at the target rate is returned unchanged (as float32)."""
+        signal = np.array([0.0, 0.5, -0.5, 0.25], dtype=np.float32)
+        result = prepare_waveform(signal, 16000, 16000)
+        assert result.ndim == 1
+        assert result.dtype == np.float32
+        np.testing.assert_allclose(result, signal)
+
+    def test_stereo_non16k_is_collapsed_then_resampled(self):
+        """The exact bug class this helper fixes: stereo AND needs resampling.
+
+        The old inline path resampled a ``(1, frames, channels)`` tensor along
+        the channel axis, corrupting the clip. Here the channels must be
+        averaged first, then the time axis resampled.
+        """
+        src_sr, target_sr = 8000, 16000
+        left = np.zeros(src_sr, dtype=np.float32)
+        right = np.full(src_sr, 0.4, dtype=np.float32)
+        stereo = np.stack([left, right], axis=1)  # (8000, 2)
+
+        result = prepare_waveform(stereo, src_sr, target_sr)
+
+        assert result.ndim == 1  # collapsed to mono
+        assert result.dtype == np.float32
+        assert abs(len(result) / src_sr - 2.0) < 0.05  # ~16000 samples
+        # Channel average is 0.2 everywhere; ignore resampler ringing at edges.
+        np.testing.assert_allclose(result[200:-200], 0.2, atol=1e-2)
 
 
 def _write_wav(samples: np.ndarray, sample_rate: int) -> str:

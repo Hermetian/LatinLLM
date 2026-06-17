@@ -6,6 +6,25 @@ Session memory for persisting context across compactions.
 
 ## Session Summaries
 
+### 2026-06-17 — Maintenance pass: finish audio refactor, harden label encoding
+- **Fixed the last channel-axis resampling bug.** `prepare_dataset.prepare_samples`
+  still had the *original* buggy inline resample — it ran on a
+  `(1, frames, channels)` tensor and resampled the **channel** axis, silently
+  corrupting any stereo / non-16kHz clip (verified: stereo 8k → a 4-channel
+  file). The `audio_utils` refactor had fixed training/eval but missed this
+  third call site. Added `audio_utils.resample_waveform` + `prepare_waveform`
+  (in-memory mono→resample), refactored `load_audio` onto them, and routed
+  `prepare_samples` through `prepare_waveform`. Prepared clips are now always
+  canonical mono 16 kHz.
+- **Hardened the most fragile training logic.** Extracted the CRITICAL label
+  encoder out of `collate_fn` into a pure `finetune_mms.encode_transcript(text,
+  vocab)` (spaces→pipe `|`, unknown→`<unk>`, Latin vocab not Italian tokenizer)
+  and pinned it with tests.
+- **Tests:** 57 → **78** (added `TestResampleWaveform`, `TestPrepareWaveform`,
+  `TestPrepareSamples`, and new `tests/test_finetune_encoding.py`). All green.
+- **Cleanup:** removed a no-op `data_iter` line and unused `os`/`sys` imports in
+  `prepare_dataset.py`; updated `ARCHITECTURE.md`.
+
 ### 2026-06-17 — Maintenance pass: test infra, audio bug, docs
 - **Fixed broken test collection.** Bare `pytest` aborted because
   `scripts/test_predictions.py` matched `test_*.py` and loaded a non-existent
@@ -33,10 +52,16 @@ Session memory for persisting context across compactions.
   scripts under `scripts/` (e.g. `check_predictions.py`, `diagnose_warmstart.py`)
   load models at import and must never be collected — keep them prefixed with
   `check_`/`diagnose_`, not `test_`.
-- **Audio pipeline:** always load via `audio_utils.load_audio` (mono → 16 kHz).
-  soundfile returns mono as 1-D and multi-channel as `(frames, channels)`.
+- **Audio pipeline:** never resample inline. Use `audio_utils.load_audio` for
+  files and `audio_utils.prepare_waveform` for in-memory arrays (e.g. HF
+  `audio["array"]`). Both collapse channels to mono *before* resampling —
+  resampling a `(1, frames, channels)` tensor hits the channel axis and corrupts
+  the clip. All three call sites (prep, train, eval) now share this. soundfile
+  returns mono as 1-D and multi-channel as `(frames, channels)`.
 - **CTC vocab quirk:** spaces are encoded as the pipe `|` (token 4), not the
-  literal space token; `<pad>` (index 0) is the CTC blank.
+  literal space token; `<pad>` (index 0) is the CTC blank. The encoder is
+  `finetune_mms.encode_transcript(text, vocab)` — must use the 39-class Latin
+  vocab, NOT the 183-class Italian processor tokenizer.
 - **MPS is fragile:** CTC loss uses CPU fallback, fp16/masking/HF-eval are
   disabled, and `CTCTrainer` guards against NaN/Inf. See `ARCHITECTURE.md` and
   `AGENTS.md`.

@@ -120,6 +120,37 @@ class LatinASRDataset(Dataset):
         }
 
 
+def encode_transcript(text: str, vocab: Dict[str, int]) -> List[int]:
+    """Encode a transcript into CTC label IDs using the **Latin** vocabulary.
+
+    This is the label side of training and must stay in lockstep with the Latin
+    ``lm_head`` (39 classes), NOT the Italian processor tokenizer (183 classes):
+    encoding with the tokenizer would emit IDs far outside the head's range and
+    break CTC loss. Two conventions are enforced here:
+
+    - Spaces become the word-delimiter pipe ``|`` (the Wav2Vec2 convention the
+      decoder turns back into a space), never the literal space token.
+    - Any character outside ``vocab`` falls back to ``<unk>``.
+
+    Args:
+        text: Transcript text (any case).
+        vocab: Latin CTC vocabulary mapping characters/special tokens to IDs.
+
+    Returns:
+        List of integer label IDs, all within ``[0, len(vocab))``.
+    """
+    unk_id = vocab.get("<unk>", 3)
+    delimiter_id = vocab.get("|", 4)
+
+    ids = []
+    for char in text.lower():
+        if char == " ":
+            ids.append(delimiter_id)
+        else:
+            ids.append(vocab.get(char, unk_id))
+    return ids
+
+
 _DEBUG_BATCH_COUNT = [0]
 
 def collate_fn(batch, processor, latin_vocab):
@@ -151,37 +182,20 @@ def collate_fn(batch, processor, latin_vocab):
     # Ensure float32 dtype
     inputs["input_values"] = inputs["input_values"].float()
 
-    # CRITICAL FIX: Encode labels using LATIN vocab, not Italian tokenizer
-    # The Italian tokenizer maps 'ā'->129, 'ī'->84, etc. but our lm_head only has 39 outputs
-    # We must use Latin vocab: 'ā'->22, 'ī'->17, etc.
+    # CRITICAL FIX: Encode labels using LATIN vocab, not Italian tokenizer.
+    # The Italian tokenizer maps 'ā'->129, 'ī'->84, etc. but our lm_head only
+    # has 39 outputs; encode_transcript uses the Latin vocab and maps spaces to
+    # the word-delimiter pipe '|' (see its docstring).
     pad_id = latin_vocab.get("<pad>", 0)
-    unk_id = latin_vocab.get("<unk>", 3)
     latin_vocab_size = len(latin_vocab)
 
-    # Convert each text to Latin token IDs
-    # CRITICAL: Encode spaces as pipe '|' (token 4), not literal space (token 5)
-    # The Wav2Vec2 decoder expects pipe as word delimiter and converts it to space
-    word_delimiter_id = latin_vocab.get('|', 4)
-
-    label_ids_list = []
-    for text in texts:
-        # Convert text to lowercase and encode character by character
-        text_lower = text.lower()
-        ids = []
-        for char in text_lower:
-            if char == ' ':
-                # Use pipe for word boundary (CTC convention)
-                ids.append(word_delimiter_id)
-            else:
-                ids.append(latin_vocab.get(char, unk_id))
-        label_ids_list.append(ids)
+    label_ids_list = [encode_transcript(text, latin_vocab) for text in texts]
 
     # Pad to same length
     max_len = max(len(ids) for ids in label_ids_list)
-    padded_labels = []
-    for ids in label_ids_list:
-        padded = ids + [pad_id] * (max_len - len(ids))
-        padded_labels.append(padded)
+    padded_labels = [
+        ids + [pad_id] * (max_len - len(ids)) for ids in label_ids_list
+    ]
 
     inputs["labels"] = torch.tensor(padded_labels, dtype=torch.long)
 

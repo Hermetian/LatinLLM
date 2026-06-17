@@ -9,8 +9,6 @@ Dataset: https://huggingface.co/datasets/Ken-Z/Latin-Audio
 - CC-BY-4.0 license
 """
 
-import os
-import sys
 from pathlib import Path
 import json
 import random
@@ -22,8 +20,9 @@ DATA_DIR = PROJECT_ROOT / "data"
 RAW_DIR = DATA_DIR / "raw"
 PROCESSED_DIR = DATA_DIR / "processed"
 
-# Import orthography module
+# Import local modules (scripts/ is on sys.path when run as a script or via conftest)
 from orthography import normalize_text, build_ctc_vocabulary
+from audio_utils import prepare_waveform
 
 
 def download_dataset(num_samples: int = None, cache_dir: str = None, streaming: bool = False):
@@ -130,18 +129,17 @@ def prepare_samples(
     output_dir.mkdir(parents=True, exist_ok=True)
     samples = []
 
-    # Handle both dataset and list inputs
-    data_iter = dataset if isinstance(dataset, list) else dataset
-
+    target_sr = 16000
     print(f"Preparing samples with {orthography} orthography...")
 
-    for i, item in enumerate(data_iter):
+    for i, item in enumerate(dataset):
         # Get audio
         audio = item["audio"]
-        waveform = np.array(audio["array"], dtype=np.float32)
+        waveform = np.asarray(audio["array"], dtype=np.float32)
         sample_rate = audio["sampling_rate"]
 
-        # Calculate duration
+        # Calculate duration from the *source* frame count (len() == frames for
+        # both mono and (frames, channels) layouts), before any mono/resample.
         duration = len(waveform) / sample_rate
 
         # Filter by duration
@@ -159,17 +157,14 @@ def prepare_samples(
         audio_filename = f"sample_{i:06d}.wav"
         audio_path = output_dir / audio_filename
 
-        # Resample to 16kHz if needed
-        if sample_rate != 16000:
-            import torchaudio
-            import torch
-            waveform_tensor = torch.tensor(waveform).unsqueeze(0)
-            resampler = torchaudio.transforms.Resample(sample_rate, 16000)
-            waveform_tensor = resampler(waveform_tensor)
-            waveform = waveform_tensor.squeeze().numpy()
-            sample_rate = 16000
+        # Write canonical mono 16 kHz via the shared pipeline. The previous
+        # inline resample ran on a (1, frames, channels) tensor and resampled
+        # the channel axis, silently corrupting any stereo / non-16kHz clip
+        # (see scripts/audio_utils.py). prepare_waveform collapses to mono
+        # first, so the output is always a clean 1-D 16 kHz signal.
+        waveform = prepare_waveform(waveform, sample_rate, target_sr)
 
-        sf.write(str(audio_path), waveform, sample_rate)
+        sf.write(str(audio_path), waveform, target_sr)
 
         samples.append({
             "audio": str(audio_path),

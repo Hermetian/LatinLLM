@@ -46,6 +46,64 @@ def to_mono(waveform: np.ndarray) -> np.ndarray:
     raise ValueError(f"Unexpected waveform shape {arr.shape}; expected 1-D or 2-D")
 
 
+def resample_waveform(
+    waveform: np.ndarray, orig_sr: int, target_sr: int = 16000
+) -> np.ndarray:
+    """
+    Resample a **1-D mono** waveform from ``orig_sr`` to ``target_sr``.
+
+    Returns a contiguous float32 copy; a no-op (apart from the dtype/contiguity
+    guarantee) when the rates already match. Input must already be mono — call
+    :func:`to_mono` first, otherwise torchaudio would resample along the channel
+    axis and corrupt the signal.
+
+    Args:
+        waveform: 1-D float array sampled at ``orig_sr``.
+        orig_sr: Source sample rate in Hz.
+        target_sr: Desired sample rate in Hz.
+
+    Returns:
+        1-D float32 waveform sampled at ``target_sr``.
+    """
+    arr = np.ascontiguousarray(waveform, dtype=np.float32)
+
+    if orig_sr == target_sr:
+        # ascontiguousarray aliases the input when it is already contiguous
+        # float32; copy so the caller fully owns the result (honors the
+        # "returns a copy" contract and avoids surprise in-place mutation).
+        return arr.copy()
+
+    import torch
+    import torchaudio
+
+    tensor = torch.from_numpy(arr).unsqueeze(0)  # (1, frames) -> resample time axis
+    resampler = torchaudio.transforms.Resample(orig_sr, target_sr)
+    resampled = resampler(tensor).squeeze(0).numpy()
+    return np.ascontiguousarray(resampled, dtype=np.float32)
+
+
+def prepare_waveform(
+    waveform: np.ndarray, orig_sr: int, target_sr: int = 16000
+) -> np.ndarray:
+    """
+    Collapse a decoded waveform to mono, then resample to ``target_sr``.
+
+    The in-memory counterpart of :func:`load_audio`: use it whenever you already
+    hold a decoded waveform (e.g. a HuggingFace ``audio["array"]``) and need the
+    same pipeline the file loader applies. Channels are collapsed **before**
+    resampling so the resampler always operates on the time axis.
+
+    Args:
+        waveform: 1-D or 2-D ``(frames, channels)`` float array at ``orig_sr``.
+        orig_sr: Source sample rate in Hz.
+        target_sr: Desired sample rate in Hz.
+
+    Returns:
+        1-D float32 mono waveform sampled at ``target_sr``.
+    """
+    return resample_waveform(to_mono(waveform), orig_sr, target_sr)
+
+
 def load_audio(path: Union[str, Path], target_sr: int = 16000) -> np.ndarray:
     """
     Load an audio file as a 1-D float32 mono waveform at ``target_sr``.
@@ -66,14 +124,4 @@ def load_audio(path: Union[str, Path], target_sr: int = 16000) -> np.ndarray:
 
     # Collapse to mono BEFORE resampling so the resampler operates on the time
     # axis, not the channel axis.
-    waveform = to_mono(waveform)
-
-    if sr != target_sr:
-        import torch
-        import torchaudio
-
-        tensor = torch.from_numpy(np.ascontiguousarray(waveform)).unsqueeze(0)
-        resampler = torchaudio.transforms.Resample(sr, target_sr)
-        waveform = resampler(tensor).squeeze(0).numpy()
-
-    return np.ascontiguousarray(waveform, dtype=np.float32)
+    return prepare_waveform(waveform, sr, target_sr)

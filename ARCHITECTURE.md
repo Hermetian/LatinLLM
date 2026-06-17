@@ -25,8 +25,8 @@ benchmark.py        ──►  WER / CER (classical & common)      benchmark_udh
 | Module | Responsibility |
 |--------|----------------|
 | `orthography.py` | Convert between **Classical** (macrons: ā ē ī ō ū ȳ) and **Common** (no macrons) Latin, normalize text, and build the character-level CTC vocabulary. |
-| `audio_utils.py` | Shared audio loading: decode (soundfile) → **mono** → **resample to 16 kHz**. Centralizes the pipeline so training and evaluation behave identically. |
-| `prepare_dataset.py` | Download the HF dataset, normalize transcripts, filter by duration, deduplicate, split 80/10/10, and emit JSON splits + `vocab.json`. |
+| `audio_utils.py` | Shared audio pipeline: decode (soundfile) → **mono** → **resample to 16 kHz**. `prepare_waveform` is the in-memory entry point (used by data prep), `load_audio` wraps it for files (used by training/eval). All three call sites collapse channels **before** resampling, so behavior is identical and the channel-axis-resampling bug class is impossible. |
+| `prepare_dataset.py` | Download the HF dataset, normalize transcripts, filter by duration, deduplicate, split 80/10/10, write **canonical mono 16 kHz** clips (via `audio_utils.prepare_waveform`), and emit JSON splits + `vocab.json`. |
 | `finetune_mms.py` | Two-phase adapter fine-tuning with a custom CTC trainer (see below). |
 | `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model; report WER/CER in both orthographies via `jiwer`. |
 | `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip. |
@@ -85,7 +85,8 @@ models/                                             # trained models (gitignored
 ## Testing
 
 The unit suite (`tests/`) covers the pure, dependency-light logic — orthography
-conversions, the audio mono/resample helper, dataset split/dedup, and the
-WER/CER metric wrappers — and runs without network, audio fixtures, or model
-downloads. Run it with `pytest` from the repo root (`pyproject.toml` scopes
-collection to `tests/`).
+conversions, the audio mono/resample helpers, `prepare_samples` audio writing,
+dataset split/dedup, the CTC label-encoding contract (`encode_transcript`), and
+the WER/CER metric wrappers — and runs without network, audio fixtures, or model
+downloads (it builds tiny in-memory clips on the fly). Run it with `pytest` from
+the repo root (`pyproject.toml` scopes collection to `tests/`).
