@@ -205,9 +205,14 @@ def split_data(
     val_ratio: float = 0.1,
     seed: int = 42
 ) -> Tuple[List[Dict], List[Dict], List[Dict]]:
-    """Split samples into train/val/test sets."""
-    random.seed(seed)
-    random.shuffle(samples)
+    """Split samples into train/val/test sets.
+
+    The input list is left untouched; shuffling operates on a copy using a
+    dedicated RNG so the global random state is not disturbed.
+    """
+    rng = random.Random(seed)
+    samples = list(samples)
+    rng.shuffle(samples)
 
     n = len(samples)
     train_end = int(n * train_ratio)

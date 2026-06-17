@@ -26,8 +26,9 @@ DATA_DIR = PROJECT_ROOT / "data"
 PROCESSED_DIR = DATA_DIR / "processed"
 MODELS_DIR = PROJECT_ROOT / "models"
 
-# Import orthography module
+# Import local modules (scripts/ is on sys.path when run as a script or via conftest)
 from orthography import to_common, normalize_text
+from audio_utils import load_audio
 
 
 @dataclass
@@ -79,7 +80,6 @@ def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
     Italian is the closest living language to Latin.
     """
     from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
-    import torchaudio
 
     # Load model (cached after first call)
     if not hasattr(transcribe_mms_baseline, "model"):
@@ -96,18 +96,8 @@ def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
     processor = transcribe_mms_baseline.processor
     device = transcribe_mms_baseline.device
 
-    # Load audio using soundfile backend (avoids TorchCodec dependency)
-    import soundfile as sf
-    waveform_np, sr = sf.read(audio_path, dtype="float32")
-    waveform = torch.tensor(waveform_np).unsqueeze(0)  # Add channel dim
-
-    if sr != 16000:
-        resampler = torchaudio.transforms.Resample(sr, 16000)
-        waveform = resampler(waveform)
-
-    if waveform.shape[0] > 1:
-        waveform = waveform.mean(dim=0)
-    waveform = waveform.squeeze().numpy()
+    # Load audio as mono 16kHz (see scripts/audio_utils.py)
+    waveform = load_audio(audio_path)
 
     # Process
     inputs = processor(
@@ -128,7 +118,6 @@ def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
 def transcribe_finetuned(audio_path: str, model_path: str) -> str:
     """Transcribe using fine-tuned model."""
     from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
-    import torchaudio
 
     # Load model (cached)
     cache_key = f"finetuned_{model_path}"
@@ -143,18 +132,8 @@ def transcribe_finetuned(audio_path: str, model_path: str) -> str:
 
     model, processor, device = getattr(transcribe_finetuned, cache_key)
 
-    # Load and process audio using soundfile backend
-    import soundfile as sf
-    waveform_np, sr = sf.read(audio_path, dtype="float32")
-    waveform = torch.tensor(waveform_np).unsqueeze(0)  # Add channel dim
-
-    if sr != 16000:
-        resampler = torchaudio.transforms.Resample(sr, 16000)
-        waveform = resampler(waveform)
-
-    if waveform.shape[0] > 1:
-        waveform = waveform.mean(dim=0)
-    waveform = waveform.squeeze().numpy()
+    # Load audio as mono 16kHz (see scripts/audio_utils.py)
+    waveform = load_audio(audio_path)
 
     inputs = processor(
         waveform,

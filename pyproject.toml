@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+# Only collect the real unit-test suite. Without this, pytest's default
+# discovery walks the whole repo and picks up helper scripts under scripts/
+# (e.g. check_predictions.py) that load models at import time and abort
+# collection. Keep ad-hoc debugging scripts out of the test run.
+testpaths = ["tests"]
+addopts = "-q"

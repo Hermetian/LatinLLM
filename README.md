@@ -36,16 +36,33 @@ python scripts/benchmark.py
 ```
 LatinLLM/
 ├── scripts/
-│   ├── orthography.py      # Classical/Common Latin conversions
-│   ├── prepare_dataset.py  # Download & prepare Latin-Audio
-│   ├── benchmark.py        # Evaluate models
-│   └── finetune_mms.py     # Fine-tune MMS for Latin
+│   ├── orthography.py        # Classical/Common Latin conversions + CTC vocab
+│   ├── audio_utils.py        # Shared load → mono → 16kHz resample helper
+│   ├── prepare_dataset.py    # Download & prepare Latin-Audio
+│   ├── finetune_mms.py       # Fine-tune MMS for Latin (two-phase)
+│   ├── benchmark.py          # Evaluate models (WER/CER)
+│   ├── benchmark_udhr.py     # Quick single-clip smoke test
+│   ├── check_predictions.py  # Manual word-boundary spot check
+│   └── diagnose_warmstart.py # lm_head warm-start diagnostic
 ├── data/
-│   ├── processed/          # Prepared training data
-│   └── cache/              # HuggingFace dataset cache
-├── models/                 # Trained models
-└── tests/                  # Test suite
+│   ├── processed/            # Prepared training data + vocab.json
+│   └── cache/                # HuggingFace dataset cache
+├── models/                   # Trained models (gitignored)
+├── tests/                    # Unit test suite
+└── ARCHITECTURE.md           # System architecture overview
 ```
+
+## Development
+
+Run the unit test suite (no network or model downloads required) from the
+repository root:
+
+```bash
+pytest
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a detailed overview of the training
+pipeline, CTC vocabulary, two-phase fine-tuning, and Apple MPS workarounds.
 
 ## Orthography
 

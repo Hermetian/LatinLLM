@@ -15,12 +15,13 @@ import sys
 from pathlib import Path
 import json
 from typing import Dict, List, Any, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import torch
-import torchaudio
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset
 import numpy as np
+
+from audio_utils import load_audio
 
 # Base paths - computed relative to this script's location
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
@@ -101,20 +102,9 @@ class LatinASRDataset(Dataset):
     def __getitem__(self, idx):
         item = self.data[idx]
 
-        # Load audio using soundfile (avoids TorchCodec dependency)
-        import soundfile as sf
-        audio_path = item["audio"]
-        waveform, sr = sf.read(audio_path, dtype="float32")
-
-        # Resample if needed
-        if sr != self.sample_rate:
-            waveform_tensor = torch.tensor(waveform).unsqueeze(0)
-            resampler = torchaudio.transforms.Resample(sr, self.sample_rate)
-            waveform = resampler(waveform_tensor).squeeze().numpy()
-
-        # Convert to mono if stereo
-        if len(waveform.shape) > 1 and waveform.shape[1] == 2:
-            waveform = waveform.mean(axis=1)
+        # Load audio as mono at the target sample rate (handles resampling and
+        # multi-channel collapse correctly; see scripts/audio_utils.py).
+        waveform = load_audio(item["audio"], target_sr=self.sample_rate)
 
         # Truncate if too long
         max_samples = int(self.max_audio_length * self.sample_rate)
