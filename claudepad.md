@@ -6,6 +6,32 @@ Session memory for persisting context across compactions.
 
 ## Session Summaries
 
+### 2026-06-18 02:11 UTC — Maintenance pass: vocab space-token bug, MPS inference, shared inference utils
+- **Bug: spurious literal-space token in the CTC vocab.** `build_ctc_vocabulary`
+  added a `" "` token (id 5) *alongside* the `|` delimiter, but `encode_transcript`
+  maps every space to `|` — so the space token was a dead, never-trained output
+  class (vocab 39 instead of 38 classical / 33 vs 32 common). It also contradicted
+  ARCHITECTURE.md (which describes special+letters+macrons, yet counted 39). Fixed
+  by excluding space from the token set (`token_chars = ... - {" "}`).
+- **Same bug, sibling call site (caught by /code-review).** `finetune_mms.create_latin_vocabulary`'s
+  no-file fallback also baked a space into its char list. Fixed so both builders
+  now produce the identical 38-token, space-less vocab (cross-checked in tests).
+- **Bug: `benchmark_udhr.py` was broken here.** It used `torchaudio.load`, which
+  needs the optional `torchcodec` (not installed) — the very reason `audio_utils`
+  decodes with soundfile. Routed it through the shared `audio_utils.load_audio`
+  (soundfile has MP3 support here), removing the last non-unified audio loader.
+- **MPS for inference.** Inference (`benchmark.py`, `benchmark_udhr.py`,
+  `check_predictions.py`) only ever used cuda/cpu — never MPS, the project's primary
+  platform. Added `scripts/inference_utils.py` with `get_device()` (cuda→mps→cpu,
+  sets `PYTORCH_ENABLE_MPS_FALLBACK`) + a pure, tested `ctc_greedy_decode()`
+  (extracted from check_predictions). Wet-tested a real conv+linear forward on MPS.
+- **Hardening:** extracted `encode_and_pad_labels` (pure, range-guarded) out of the
+  noisy `collate_fn` debug block (removed the `_DEBUG_BATCH_COUNT` global + per-batch
+  prints); removed dead `os`/`sys` imports in 3 scripts; fixed test env-var leakage.
+- **Tests:** 79 → **101** (new `tests/test_inference_utils.py`; vocab no-space +
+  exact-composition tests; `encode_and_pad_labels` tests; fallback no-space test).
+  All green. Docs: ARCHITECTURE.md updated (38-token vocab, inference_utils row).
+
 ### 2026-06-17 — Maintenance pass: finish audio refactor, harden label encoding
 - **Fixed the last channel-axis resampling bug.** `prepare_dataset.prepare_samples`
   still had the *original* buggy inline resample — it ran on a
@@ -57,13 +83,27 @@ Session memory for persisting context across compactions.
   `audio["array"]`). Both collapse channels to mono *before* resampling —
   resampling a `(1, frames, channels)` tensor hits the channel axis and corrupts
   the clip. All three call sites (prep, train, eval) now share this. soundfile
-  returns mono as 1-D and multi-channel as `(frames, channels)`.
-- **CTC vocab quirk:** spaces are encoded as the pipe `|` (token 4), not the
-  literal space token; `<pad>` (index 0) is the CTC blank. The encoder is
-  `finetune_mms.encode_transcript(text, vocab)` — must use the 39-class Latin
-  vocab, NOT the 183-class Italian processor tokenizer.
-- **MPS is fragile:** CTC loss uses CPU fallback, fp16/masking/HF-eval are
-  disabled, and `CTCTrainer` guards against NaN/Inf. See `ARCHITECTURE.md` and
+  returns mono as 1-D and multi-channel as `(frames, channels)`. There is now a
+  *fourth* call site: `benchmark_udhr.py` also uses `audio_utils.load_audio`
+  (its old `torchaudio.load` needed the uninstalled `torchcodec`).
+- **CTC vocab quirk:** spaces are encoded as the pipe `|` (token 4), NOT a
+  literal space token — the vocab has **no space token at all** (it was a dead
+  class; removed from both `orthography.build_ctc_vocabulary` and
+  `finetune_mms.create_latin_vocabulary`). Sizes: **38** classical / **32**
+  common. `<pad>` (index 0) is the CTC blank. The encoder is
+  `finetune_mms.encode_transcript(text, vocab)` (batch: `encode_and_pad_labels`)
+  — must use the Latin vocab, NOT the 183-class Italian processor tokenizer.
+  *Migration:* re-running `prepare_dataset.py` regenerates a 38-token vocab whose
+  char ids differ from the old 39-token one, so old models trained on the 39-token
+  vocab must be retrained (a model + its vocab are a matched pair; the model dir
+  saves its own vocab). `data/processed/vocab.json` is gitignored, so nothing
+  inconsistent is committed.
+- **Inference device:** use `inference_utils.get_device()` (cuda→mps→cpu, sets
+  `PYTORCH_ENABLE_MPS_FALLBACK`) everywhere we run a model for inference; MPS
+  forward passes are fine (only CTC *loss* needs the CPU fallback). Greedy decode
+  helper is `inference_utils.ctc_greedy_decode`.
+- **MPS is fragile (training):** CTC loss uses CPU fallback, fp16/masking/HF-eval
+  are disabled, and `CTCTrainer` guards against NaN/Inf. See `ARCHITECTURE.md` and
   `AGENTS.md`.
 - The real trained model on disk is `models/mms-latin-hf-best-full/`
   (`mms-latin-space-fix` no longer exists).

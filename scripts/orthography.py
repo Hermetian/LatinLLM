@@ -247,8 +247,12 @@ def build_ctc_vocabulary(texts: list, orthography: str = "classical") -> Dict[st
     """
     from collections import Counter
 
-    # Get valid characters for this orthography
-    valid_chars = get_vocabulary_for_orthography(orthography)
+    # Get valid characters for this orthography. The word boundary is encoded by
+    # the special "|" token (the Wav2Vec2 convention), so the literal space is
+    # NOT a CTC token of its own: encode_transcript maps every space to "|".
+    # Including a space token would create a dead output class the model is never
+    # trained to emit, so drop it from the character set used to build the vocab.
+    token_chars = get_vocabulary_for_orthography(orthography) - {" "}
 
     # Count characters
     char_counts = Counter()
@@ -266,13 +270,13 @@ def build_ctc_vocabulary(texts: list, orthography: str = "classical") -> Dict[st
         "|": 4,  # Word boundary (CTC convention)
     }
 
-    # Add characters sorted by frequency
+    # Add characters sorted by frequency (space excluded; it maps to "|")
     for char, _ in char_counts.most_common():
-        if char in valid_chars and char not in vocab:
+        if char in token_chars and char not in vocab:
             vocab[char] = len(vocab)
 
     # Ensure all valid chars are in vocab even if not seen
-    for char in sorted(valid_chars):
+    for char in sorted(token_chars):
         if char not in vocab:
             vocab[char] = len(vocab)
 

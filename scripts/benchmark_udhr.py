@@ -9,8 +9,6 @@ Usage:
     python scripts/benchmark_udhr.py
 """
 
-import os
-import sys
 from pathlib import Path
 import json
 
@@ -22,26 +20,10 @@ PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 DATA_DIR = PROJECT_ROOT / "data"
 UDHR_DIR = DATA_DIR / "test" / "udhr_sample"
 
-# Import orthography module
+# Import local modules
 from orthography import to_common, normalize_text
-
-
-def load_audio(audio_path: Path, target_sr: int = 16000):
-    """Load and preprocess audio."""
-    import torchaudio
-
-    waveform, sr = torchaudio.load(str(audio_path))
-
-    # Resample if needed
-    if sr != target_sr:
-        resampler = torchaudio.transforms.Resample(sr, target_sr)
-        waveform = resampler(waveform)
-
-    # Convert to mono
-    if waveform.shape[0] > 1:
-        waveform = waveform.mean(dim=0, keepdim=True)
-
-    return waveform.squeeze().numpy(), target_sr
+from audio_utils import load_audio
+from inference_utils import get_device
 
 
 def transcribe_mms_italian(waveform: np.ndarray, sample_rate: int = 16000) -> str:
@@ -57,7 +39,7 @@ def transcribe_mms_italian(waveform: np.ndarray, sample_rate: int = 16000) -> st
     processor.tokenizer.set_target_lang("ita")
     model.load_adapter("ita")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = get_device()
     model.to(device)
     model.eval()
 
@@ -134,9 +116,11 @@ def main():
     print(f"Reference text (Classical): {reference[:60]}...")
     print()
 
-    # Load audio
+    # Load audio as mono 16 kHz via the shared soundfile pipeline (see
+    # scripts/audio_utils.py — avoids the optional TorchCodec dependency).
     print(f"Loading audio from {audio_path}...")
-    waveform, sr = load_audio(audio_path)
+    sr = 16000
+    waveform = load_audio(audio_path, target_sr=sr)
     duration = len(waveform) / sr
     print(f"Audio duration: {duration:.1f}s")
     print()

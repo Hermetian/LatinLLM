@@ -21,6 +21,7 @@ import torch
 from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 
 from audio_utils import load_audio
+from inference_utils import ctc_greedy_decode, get_device
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 DATA_DIR = PROJECT_ROOT / "data"
@@ -32,18 +33,6 @@ DEFAULT_SAMPLES = [
     ("sample_022966.wav", "dē vīrō corōnātō"),
     ("sample_005714.wav", "quid est catilīna"),
 ]
-
-
-def ctc_decode(predicted_ids, id_to_char) -> str:
-    """Greedy CTC decode: collapse repeats, drop blanks, map '|' to space."""
-    chars = []
-    prev_id = -1
-    for token_id in predicted_ids:
-        if token_id != prev_id and token_id != 0:  # skip repeats and blank/pad
-            char = id_to_char.get(token_id, "?")
-            chars.append(" " if char == "|" else char)
-        prev_id = token_id
-    return "".join(chars)
 
 
 def main():
@@ -84,10 +73,12 @@ def main():
     latin_vocab = vocab_data.get("vocabulary", vocab_data)
     id_to_char = {v: k for k, v in latin_vocab.items()}
 
-    print(f"Loading model from {model_path}...")
+    device = get_device()
+    print(f"Loading model from {model_path}... (device: {device})")
     model = Wav2Vec2ForCTC.from_pretrained(str(model_path))
     processor = Wav2Vec2Processor.from_pretrained(str(model_path))
     model.eval()
+    model.to(device)
 
     segments_dir = Path(args.segments_dir)
     print("Testing predictions for word boundaries:")
@@ -103,10 +94,10 @@ def main():
         inputs = processor(waveform, sampling_rate=16000, return_tensors="pt")
 
         with torch.no_grad():
-            logits = model(inputs.input_values).logits
+            logits = model(inputs.input_values.to(device)).logits
 
         predicted_ids = torch.argmax(logits, dim=-1)[0].tolist()
-        prediction = ctc_decode(predicted_ids, id_to_char)
+        prediction = ctc_greedy_decode(predicted_ids, id_to_char)
 
         print(f"File: {os.path.basename(str(audio_path))}")
         print(f"Reference:  {reference}")

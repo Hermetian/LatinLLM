@@ -10,8 +10,6 @@ Usage:
     python scripts/benchmark.py --model path/to/model
 """
 
-import os
-import sys
 from pathlib import Path
 import json
 from typing import Dict, Any, List, Tuple
@@ -29,6 +27,7 @@ MODELS_DIR = PROJECT_ROOT / "models"
 # Import local modules (scripts/ is on sys.path when run as a script or via conftest)
 from orthography import to_common, normalize_text
 from audio_utils import load_audio
+from inference_utils import get_device
 
 
 @dataclass
@@ -89,7 +88,7 @@ def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
         transcribe_mms_baseline.processor.tokenizer.set_target_lang("ita")
         transcribe_mms_baseline.model.load_adapter("ita")
         transcribe_mms_baseline.model.eval()
-        transcribe_mms_baseline.device = "cuda" if torch.cuda.is_available() else "cpu"
+        transcribe_mms_baseline.device = get_device()
         transcribe_mms_baseline.model.to(transcribe_mms_baseline.device)
 
     model = transcribe_mms_baseline.model
@@ -126,7 +125,7 @@ def transcribe_finetuned(audio_path: str, model_path: str) -> str:
         model = Wav2Vec2ForCTC.from_pretrained(model_path)
         processor = Wav2Vec2Processor.from_pretrained(model_path)
         model.eval()
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = get_device()
         model.to(device)
         setattr(transcribe_finetuned, cache_key, (model, processor, device))
 

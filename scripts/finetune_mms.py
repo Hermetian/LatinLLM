@@ -10,8 +10,6 @@ Key approach:
 4. Train only adapter (~2.5M params)
 """
 
-import os
-import sys
 from pathlib import Path
 import json
 from typing import Dict, List, Any, Optional
@@ -124,7 +122,8 @@ def encode_transcript(text: str, vocab: Dict[str, int]) -> List[int]:
     """Encode a transcript into CTC label IDs using the **Latin** vocabulary.
 
     This is the label side of training and must stay in lockstep with the Latin
-    ``lm_head`` (39 classes), NOT the Italian processor tokenizer (183 classes):
+    ``lm_head`` (38 classes for classical), NOT the Italian processor tokenizer
+    (183 classes):
     encoding with the tokenizer would emit IDs far outside the head's range and
     break CTC loss. Two conventions are enforced here:
 
@@ -151,14 +150,55 @@ def encode_transcript(text: str, vocab: Dict[str, int]) -> List[int]:
     return ids
 
 
-_DEBUG_BATCH_COUNT = [0]
+def encode_and_pad_labels(
+    texts: List[str], vocab: Dict[str, int], pad_id: Optional[int] = None
+) -> List[List[int]]:
+    """Encode a batch of transcripts into equal-length CTC label rows.
+
+    Each transcript is encoded with the Latin ``vocab`` (see
+    :func:`encode_transcript`), then the batch is right-padded with ``pad_id`` to
+    a common length so it can become a single tensor.
+
+    Every emitted ID is checked to be within ``[0, len(vocab))`` — the single
+    most important training invariant. Encoding with the 183-class Italian
+    processor tokenizer instead of this Latin vocab would silently produce
+    out-of-range labels that crash CTC loss deep inside the backward pass;
+    raising here turns that footgun into an immediate, legible error.
+
+    Args:
+        texts: Transcript strings for the batch.
+        vocab: Latin CTC vocabulary.
+        pad_id: Padding ID (defaults to ``vocab["<pad>"]``, else 0).
+
+    Returns:
+        A list of equal-length label-ID rows (the padded batch).
+    """
+    if pad_id is None:
+        pad_id = vocab.get("<pad>", 0)
+    vocab_size = len(vocab)
+
+    rows = [encode_transcript(text, vocab) for text in texts]
+    for row in rows:
+        for token_id in row:
+            if not 0 <= token_id < vocab_size:
+                raise ValueError(
+                    f"Label id {token_id} is out of range [0, {vocab_size}); "
+                    "labels must be encoded with the Latin vocab, not the "
+                    "183-class Italian processor tokenizer."
+                )
+
+    max_len = max((len(row) for row in rows), default=0)
+    return [row + [pad_id] * (max_len - len(row)) for row in rows]
+
 
 def collate_fn(batch, processor, latin_vocab):
     """Collate function for DataLoader.
 
-    CRITICAL: Uses latin_vocab for label encoding, NOT processor.tokenizer.
-    The processor.tokenizer is Italian (183 classes) but our lm_head is Latin (39 classes).
-    Using Italian tokenizer causes label IDs > 38, which breaks CTC loss.
+    CRITICAL: Uses ``latin_vocab`` for label encoding, NOT ``processor.tokenizer``.
+    The processor tokenizer is Italian (183 classes) but our lm_head is Latin
+    (~38 classes); the Italian tokenizer would emit out-of-range label IDs that
+    break CTC loss. ``encode_and_pad_labels`` encodes with the Latin vocab and
+    enforces the valid range.
     """
     # Process audio
     audio_arrays = [item["input_values"] for item in batch]
@@ -182,41 +222,12 @@ def collate_fn(batch, processor, latin_vocab):
     # Ensure float32 dtype
     inputs["input_values"] = inputs["input_values"].float()
 
-    # CRITICAL FIX: Encode labels using LATIN vocab, not Italian tokenizer.
-    # The Italian tokenizer maps 'ā'->129, 'ī'->84, etc. but our lm_head only
-    # has 39 outputs; encode_transcript uses the Latin vocab and maps spaces to
-    # the word-delimiter pipe '|' (see its docstring).
+    # Encode labels with the LATIN vocab (spaces -> '|'), padded to a tensor.
     pad_id = latin_vocab.get("<pad>", 0)
-    latin_vocab_size = len(latin_vocab)
-
-    label_ids_list = [encode_transcript(text, latin_vocab) for text in texts]
-
-    # Pad to same length
-    max_len = max(len(ids) for ids in label_ids_list)
-    padded_labels = [
-        ids + [pad_id] * (max_len - len(ids)) for ids in label_ids_list
-    ]
-
+    padded_labels = encode_and_pad_labels(texts, latin_vocab, pad_id=pad_id)
     inputs["labels"] = torch.tensor(padded_labels, dtype=torch.long)
 
-    # Debug: print label info for first few batches
-    _DEBUG_BATCH_COUNT[0] += 1
-
-    if _DEBUG_BATCH_COUNT[0] <= 3:
-        print(f"\n[DEBUG batch {_DEBUG_BATCH_COUNT[0]}]")
-        print(f"  Input shape: {inputs['input_values'].shape}")
-        print(f"  Labels shape: {inputs['labels'].shape}")
-        print(f"  Labels min/max: {inputs['labels'].min().item()}/{inputs['labels'].max().item()}")
-        print(f"  Latin vocab size: {latin_vocab_size}")
-        print(f"  Sample text: {texts[0][:50]}")
-        print(f"  Sample labels: {inputs['labels'][0][:20].tolist()}")
-        # Verify all labels are in valid range
-        if inputs['labels'].max().item() >= latin_vocab_size:
-            print(f"  ERROR: Label {inputs['labels'].max().item()} >= vocab size {latin_vocab_size}!")
-        else:
-            print(f"  ✓ All labels in valid range [0, {latin_vocab_size-1}]")
-
-    # Replace padding with -100 for loss computation
+    # Replace padding with -100 so CTC loss ignores it.
     inputs["labels"] = inputs["labels"].masked_fill(
         inputs["labels"] == pad_id, -100
     )
@@ -234,8 +245,11 @@ def create_latin_vocabulary(vocab_file: str) -> Dict[str, int]:
                 return data["vocabulary"]
             return data
 
-    # Default Latin character set (Classical with macrons)
-    chars = list("abcdefghijklmnopqrstuvwxyz āēīōūȳ'")
+    # Default Latin character set (Classical with macrons). NB: no literal space
+    # — word boundaries are the "|" delimiter (id 4), exactly as
+    # orthography.build_ctc_vocabulary now builds it, so this fallback yields the
+    # same 38-token vocab with no dead, never-trained space class.
+    chars = list("abcdefghijklmnopqrstuvwxyzāēīōūȳ'")
     vocab = {
         "<pad>": 0,
         "<s>": 1,
@@ -304,7 +318,7 @@ def setup_model_and_processor(config: TrainingConfig):
     print(f"Loaded Italian adapter as base")
 
     # CRITICAL FIX: load_adapter() overwrites lm_head with Italian vocab (183 tokens)
-    # We need to replace it with a fresh lm_head for Latin vocab (39 tokens)
+    # We need to replace it with a fresh lm_head for Latin vocab (38 tokens, classical)
     import torch.nn as nn
     hidden_size = model.config.hidden_size  # 1280
 

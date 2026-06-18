@@ -216,6 +216,27 @@ class TestBuildCTCVocabulary:
         vocab_p = build_ctc_vocabulary([aeneid_classical], orthography="common")
         assert len(vocab_c) >= len(vocab_p)
 
+    def test_no_literal_space_token(self, aeneid_classical):
+        """Word boundaries are the '|' token; a literal space token is a dead,
+        never-trained class (encode_transcript maps spaces to '|'), so it must
+        not appear in the vocab — for either orthography."""
+        for system in ["classical", "common"]:
+            vocab = build_ctc_vocabulary([aeneid_classical], orthography=system)
+            assert " " not in vocab
+            assert vocab["|"] == 4  # the only word-boundary token
+
+    def test_exact_vocab_composition(self):
+        """Pin the full vocab: 5 special tokens + letters (+ macrons) + apostrophe,
+        and crucially NO space token (38 classical, 32 common)."""
+        classical = build_ctc_vocabulary(["arma virumque canō"], orthography="classical")
+        common = build_ctc_vocabulary(["arma virumque cano"], orthography="common")
+        assert len(classical) == 38
+        assert len(common) == 32
+        # All macron vowels present in classical, absent in common.
+        for ch in "āēīōūȳ":
+            assert ch in classical
+            assert ch not in common
+
 
 class TestRoundTrip:
     """Tests for round-trip conversions."""

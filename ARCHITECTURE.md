@@ -12,7 +12,7 @@ Ken-Z/Latin-Audio (HF)                                   archive.org clip
         │                                                       │
         ▼                                                       ▼
 prepare_dataset.py  ──►  data/processed/{train,validation,test}.json
-        │                 + vocab.json (39-token char CTC vocab)
+        │                 + vocab.json (38-token char CTC vocab, classical)
         ▼
 finetune_mms.py     ──►  models/mms-latin/ (adapter + Latin lm_head)
         │
@@ -25,23 +25,28 @@ benchmark.py        ──►  WER / CER (classical & common)      benchmark_udh
 | Module | Responsibility |
 |--------|----------------|
 | `orthography.py` | Convert between **Classical** (macrons: ā ē ī ō ū ȳ) and **Common** (no macrons) Latin, normalize text, and build the character-level CTC vocabulary. |
-| `audio_utils.py` | Shared audio pipeline: decode (soundfile) → **mono** → **resample to 16 kHz**. `prepare_waveform` is the in-memory entry point (used by data prep), `load_audio` wraps it for files (used by training/eval). All three call sites collapse channels **before** resampling, so behavior is identical and the channel-axis-resampling bug class is impossible. |
+| `audio_utils.py` | Shared audio pipeline: decode (soundfile, which avoids the optional TorchCodec dep) → **mono** → **resample to 16 kHz**. `prepare_waveform` is the in-memory entry point (used by data prep), `load_audio` wraps it for files (used by training/eval and the UDHR smoke test). Every call site collapses channels **before** resampling, so behavior is identical and the channel-axis-resampling bug class is impossible. |
+| `inference_utils.py` | Shared inference helpers: `get_device()` (prefers CUDA → **MPS** → CPU, and enables the MPS CPU-fallback) and `ctc_greedy_decode()` (pure best-path CTC decode: collapse repeats, drop blank, `\|` → space). Used by every inference script so they all use the GPU when available. |
 | `prepare_dataset.py` | Download the HF dataset, normalize transcripts, filter by duration, deduplicate, split 80/10/10, write **canonical mono 16 kHz** clips (via `audio_utils.prepare_waveform`), and emit JSON splits + `vocab.json`. |
 | `finetune_mms.py` | Two-phase adapter fine-tuning with a custom CTC trainer (see below). |
-| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model; report WER/CER in both orthographies via `jiwer`. |
-| `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip. |
-| `check_predictions.py` | Ad-hoc utility to confirm a model emits word boundaries (spaces). Not a unit test. |
+| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model on the chosen device (`inference_utils.get_device`); report WER/CER in both orthographies via `jiwer`. |
+| `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip (shares `audio_utils`/`inference_utils`). |
+| `check_predictions.py` | Ad-hoc utility to confirm a model emits word boundaries (spaces), via `inference_utils.ctc_greedy_decode`. Not a unit test. |
 | `diagnose_warmstart.py` | Diagnostic for lm_head warm-start / blank-bias behavior. |
 
 ## Vocabulary & orthography
 
-- The model is **character-level CTC**. `vocab.json` holds 39 tokens: five
-  special tokens (`<pad>=0`, `<s>`, `</s>`, `<unk>`, `|`) plus Latin letters and
-  macron vowels.
+- The model is **character-level CTC**. `vocab.json` holds **38 tokens** for
+  classical orthography: five special tokens (`<pad>=0`, `<s>`, `</s>`, `<unk>`,
+  `|`) plus the 26 Latin letters, the six macron vowels (`ā ē ī ō ū ȳ`) and an
+  apostrophe. Common orthography is 32 (the six macrons are dropped). There is
+  **no literal space token** — a space is *only* ever the `|` delimiter.
 - `<pad>` (index 0) doubles as the **CTC blank** token.
 - Word boundaries are encoded as the pipe `|` (token 4), the Wav2Vec2
   convention; the decoder converts `|` back into a space. Training labels encode
-  spaces as `|`, **not** the literal space token.
+  spaces as `|`, **not** the literal space token. `build_ctc_vocabulary`
+  therefore excludes the space character from the vocabulary, so the head has no
+  dead, never-trained output class.
 - Two orthography targets are supported throughout: `classical` (keeps macrons)
   and `common` (strips them). The dataset ships in Classical orthography.
 
@@ -49,7 +54,7 @@ benchmark.py        ──►  WER / CER (classical & common)      benchmark_udh
 
 - **Frozen base, trained adapter.** The MMS base is frozen; only the Italian
   adapter layers (~2.5M params) and a freshly initialized Latin `lm_head`
-  (1280 → 39) are trained. The new head uses Xavier init with a strongly
+  (1280 → 38) are trained. The new head uses Xavier init with a strongly
   negative blank bias (−5.0) to discourage early CTC collapse to all-blank.
 - **Two-phase schedule.** Phase 1 trains the `lm_head` only (adapters frozen) so
   it learns the Latin output mapping; `UnfreezeAdaptersCallback` then unfreezes
@@ -85,8 +90,10 @@ models/                                             # trained models (gitignored
 ## Testing
 
 The unit suite (`tests/`) covers the pure, dependency-light logic — orthography
-conversions, the audio mono/resample helpers, `prepare_samples` audio writing,
-dataset split/dedup, the CTC label-encoding contract (`encode_transcript`), and
-the WER/CER metric wrappers — and runs without network, audio fixtures, or model
+conversions (including the no-space-token vocab contract), the audio
+mono/resample helpers, `prepare_samples` audio writing, dataset split/dedup, the
+CTC label-encoding contract (`encode_transcript` / `encode_and_pad_labels`), the
+device-selection and greedy-CTC-decode helpers (`inference_utils`), and the
+WER/CER metric wrappers — and runs without network, audio fixtures, or model
 downloads (it builds tiny in-memory clips on the fly). Run it with `pytest` from
 the repo root (`pyproject.toml` scopes collection to `tests/`).
