@@ -93,7 +93,10 @@ The unit suite (`tests/`) covers the pure, dependency-light logic — orthograph
 conversions (including the no-space-token vocab contract), the audio
 mono/resample helpers, `prepare_samples` audio writing, dataset split/dedup, the
 CTC label-encoding contract (`encode_transcript` / `encode_and_pad_labels`), the
-device-selection and greedy-CTC-decode helpers (`inference_utils`), the WER/CER
+training collator `collate_fn` (its MPS workarounds — no attention mask, float32
+input, `-100` label padding — exercised against a locally-built processor, no
+model download), the device-selection and greedy-CTC-decode helpers
+(`inference_utils`), the WER/CER
 metric wrappers, and the `benchmark.evaluate_model` aggregation loop (driven by a
 fake `transcribe_fn`, so no model is needed). A `test_requirements.py` guard
 AST-scans every `scripts/*.py` for its third-party imports (including lazy

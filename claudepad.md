@@ -6,6 +6,33 @@ Session memory for persisting context across compactions.
 
 ## Session Summaries
 
+### 2026-06-18 — Maintenance pass: pin collate_fn (the fragile training collator)
+- **Coverage: `finetune_mms.collate_fn` was untested** despite ARCHITECTURE.md
+  flagging it as the most fragile part of training — it bakes in several silent
+  Apple-MPS workarounds plus the CTC label contract, so a "helpful" tweak breaks
+  training without erroring. Added `tests/test_collate_fn.py` (11 tests) pinning:
+  - **no `attention_mask` key** — the collator omits it (boolean-indexing the
+    mask crashes MPS); output is exactly `{input_values, labels}`;
+  - **float32 batch out** even from float64 source audio (fp16 disabled on MPS);
+  - **labels right-padded with `-100`**, NOT the literal `<pad>` id (which CTC
+    treats as the blank); content equals `encode_transcript`, spaces → `|`;
+  - **masking keys off the vocab's actual `<pad>` id**, not a hardcoded 0 (a
+    vocab with `<pad>`=7 and a real char at id 0 proves it);
+  - **audio↔label row pairing preserved** under distinct clip lengths;
+  - **empty transcript → an all-`-100` row** (CTC target length 0);
+  - **NaN/Inf audio is scrubbed** to finite before the forward pass;
+  - **out-of-range label fails fast** (a too-small vocab raises `ValueError`
+    instead of crashing CTC loss deep in the backward pass).
+- **Hermetic:** builds a real `Wav2Vec2Processor` locally (feature extractor +
+  a tiny CTC tokenizer over a temp vocab), mirroring `setup_model_and_processor`
+  exactly but with NO 1B-model download. (`collate_fn` only ever touches the
+  feature-extractor half; labels go through the Latin vocab, not the tokenizer.)
+- **Review-hardened:** a /code-review pass caught that the original float32 test
+  was tautological (the feature extractor already returns float32) and that the
+  vocab-driven pad-id masking + row pairing were unpinned; all three were
+  strengthened/added.
+- **Tests:** 111 → **122**, all green. Docs: ARCHITECTURE.md testing paragraph.
+
 ### 2026-06-18 — Maintenance pass: requirements sync, benchmark dedup, evaluate_model tests
 - **Bug: `requirements.txt` out of sync with actual imports.** `pandas` and
   `huggingface_hub` are imported directly by `prepare_dataset.py` but were NOT
