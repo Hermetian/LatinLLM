@@ -12,7 +12,7 @@ Dataset: https://huggingface.co/datasets/Ken-Z/Latin-Audio
 from pathlib import Path
 import json
 import random
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Optional, Tuple, Any
 
 # Base paths - computed relative to this script's location
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
@@ -25,7 +25,7 @@ from orthography import normalize_text, build_ctc_vocabulary
 from audio_utils import prepare_waveform
 
 
-def download_dataset(num_samples: int = None, cache_dir: str = None, streaming: bool = False):
+def download_dataset(num_samples: Optional[int] = None, cache_dir: Optional[str] = None, streaming: bool = False):
     """
     Download the Latin-Audio dataset from Hugging Face.
 

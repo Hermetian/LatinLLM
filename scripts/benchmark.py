@@ -73,6 +73,30 @@ def load_test_data(test_file: Path, num_samples: int = None) -> List[Dict]:
     return data
 
 
+def _ctc_transcribe(model, processor, device, audio_path: str) -> str:
+    """Run a loaded Wav2Vec2-CTC model on one clip and decode it to text.
+
+    Shared inference body for both the baseline and the fine-tuned transcriber
+    (the two differ only in how the model/processor are loaded). The clip is
+    decoded to mono 16 kHz via the shared pipeline (see scripts/audio_utils.py),
+    a forward pass runs on ``device``, and the processor collapses the greedy CTC
+    output (repeats / blank / ``|`` -> space) into a transcript.
+    """
+    waveform = load_audio(audio_path)
+
+    inputs = processor(
+        waveform,
+        sampling_rate=16000,
+        return_tensors="pt"
+    ).to(device)
+
+    with torch.no_grad():
+        logits = model(**inputs).logits
+
+    predicted_ids = torch.argmax(logits, dim=-1)
+    return processor.decode(predicted_ids[0])
+
+
 def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
     """
     Transcribe using MMS baseline with Italian adapter.
@@ -91,27 +115,12 @@ def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:
         transcribe_mms_baseline.device = get_device()
         transcribe_mms_baseline.model.to(transcribe_mms_baseline.device)
 
-    model = transcribe_mms_baseline.model
-    processor = transcribe_mms_baseline.processor
-    device = transcribe_mms_baseline.device
-
-    # Load audio as mono 16kHz (see scripts/audio_utils.py)
-    waveform = load_audio(audio_path)
-
-    # Process
-    inputs = processor(
-        waveform,
-        sampling_rate=16000,
-        return_tensors="pt"
-    ).to(device)
-
-    with torch.no_grad():
-        logits = model(**inputs).logits
-
-    predicted_ids = torch.argmax(logits, dim=-1)
-    transcription = processor.decode(predicted_ids[0])
-
-    return transcription
+    return _ctc_transcribe(
+        transcribe_mms_baseline.model,
+        transcribe_mms_baseline.processor,
+        transcribe_mms_baseline.device,
+        audio_path,
+    )
 
 
 def transcribe_finetuned(audio_path: str, model_path: str) -> str:
@@ -130,23 +139,7 @@ def transcribe_finetuned(audio_path: str, model_path: str) -> str:
         setattr(transcribe_finetuned, cache_key, (model, processor, device))
 
     model, processor, device = getattr(transcribe_finetuned, cache_key)
-
-    # Load audio as mono 16kHz (see scripts/audio_utils.py)
-    waveform = load_audio(audio_path)
-
-    inputs = processor(
-        waveform,
-        sampling_rate=16000,
-        return_tensors="pt"
-    ).to(device)
-
-    with torch.no_grad():
-        logits = model(**inputs).logits
-
-    predicted_ids = torch.argmax(logits, dim=-1)
-    transcription = processor.decode(predicted_ids[0])
-
-    return transcription
+    return _ctc_transcribe(model, processor, device, audio_path)
 
 
 def evaluate_model(
@@ -200,13 +193,19 @@ def evaluate_model(
         if (i + 1) % 20 == 0:
             print(f"  Processed {i + 1}/{len(test_data)}")
 
+    # np.mean([]) is nan (and emits a RuntimeWarning) and nan serializes to
+    # invalid JSON, so collapse an empty test set to a clean 0.0. float() also
+    # keeps the result a plain Python float rather than np.float64.
+    def _mean(values: List[float]) -> float:
+        return float(np.mean(values)) if values else 0.0
+
     return BenchmarkResult(
         model_name=model_name,
         num_samples=len(test_data),
-        wer_classical=np.mean(wer_classical_list),
-        wer_common=np.mean(wer_common_list),
-        cer_classical=np.mean(cer_classical_list),
-        cer_common=np.mean(cer_common_list),
+        wer_classical=_mean(wer_classical_list),
+        wer_common=_mean(wer_common_list),
+        cer_classical=_mean(cer_classical_list),
+        cer_common=_mean(cer_common_list),
         sample_predictions=sample_predictions
     )
 

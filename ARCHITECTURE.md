@@ -29,7 +29,7 @@ benchmark.py        ──►  WER / CER (classical & common)      benchmark_udh
 | `inference_utils.py` | Shared inference helpers: `get_device()` (prefers CUDA → **MPS** → CPU, and enables the MPS CPU-fallback) and `ctc_greedy_decode()` (pure best-path CTC decode: collapse repeats, drop blank, `\|` → space). Used by every inference script so they all use the GPU when available. |
 | `prepare_dataset.py` | Download the HF dataset, normalize transcripts, filter by duration, deduplicate, split 80/10/10, write **canonical mono 16 kHz** clips (via `audio_utils.prepare_waveform`), and emit JSON splits + `vocab.json`. |
 | `finetune_mms.py` | Two-phase adapter fine-tuning with a custom CTC trainer (see below). |
-| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model on the chosen device (`inference_utils.get_device`); report WER/CER in both orthographies via `jiwer`. |
+| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model on the chosen device (`inference_utils.get_device`); report WER/CER in both orthographies via `jiwer`. Both transcribers share one `_ctc_transcribe` inference body (load → forward → decode); `evaluate_model` is the device-free aggregation loop (pluggable `transcribe_fn`). |
 | `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip (shares `audio_utils`/`inference_utils`). |
 | `check_predictions.py` | Ad-hoc utility to confirm a model emits word boundaries (spaces), via `inference_utils.ctc_greedy_decode`. Not a unit test. |
 | `diagnose_warmstart.py` | Diagnostic for lm_head warm-start / blank-bias behavior. |
@@ -93,7 +93,12 @@ The unit suite (`tests/`) covers the pure, dependency-light logic — orthograph
 conversions (including the no-space-token vocab contract), the audio
 mono/resample helpers, `prepare_samples` audio writing, dataset split/dedup, the
 CTC label-encoding contract (`encode_transcript` / `encode_and_pad_labels`), the
-device-selection and greedy-CTC-decode helpers (`inference_utils`), and the
-WER/CER metric wrappers — and runs without network, audio fixtures, or model
-downloads (it builds tiny in-memory clips on the fly). Run it with `pytest` from
-the repo root (`pyproject.toml` scopes collection to `tests/`).
+device-selection and greedy-CTC-decode helpers (`inference_utils`), the WER/CER
+metric wrappers, and the `benchmark.evaluate_model` aggregation loop (driven by a
+fake `transcribe_fn`, so no model is needed). A `test_requirements.py` guard
+AST-scans every `scripts/*.py` for its third-party imports (including lazy
+in-function ones) and asserts each is declared in `requirements.txt`, so the
+dependency list can't silently drift out of sync. The suite runs without
+network, audio fixtures, or model downloads (it builds tiny in-memory clips on
+the fly). Run it with `pytest` from the repo root (`pyproject.toml` scopes
+collection to `tests/`).

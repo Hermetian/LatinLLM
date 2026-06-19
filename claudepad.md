@@ -6,6 +6,34 @@ Session memory for persisting context across compactions.
 
 ## Session Summaries
 
+### 2026-06-18 — Maintenance pass: requirements sync, benchmark dedup, evaluate_model tests
+- **Bug: `requirements.txt` out of sync with actual imports.** `pandas` and
+  `huggingface_hub` are imported directly by `prepare_dataset.py` but were NOT
+  listed — a fresh `pip install -r requirements.txt` then `prepare_dataset.py`
+  crashes with `ModuleNotFoundError`. Added both (with version floors). Removed
+  three declared-but-never-imported packages (`librosa`, `rich`, `datasets`;
+  `datasets` is only a transitive dep of `evaluate`/`transformers`). Pinned by a
+  new `tests/test_requirements.py` that AST-scans every `scripts/*.py` for its
+  third-party imports (including lazy in-function ones like `import pandas`) and
+  asserts each is declared — so the list can't silently rot again.
+- **Refactor: killed the duplicated inference body in `benchmark.py`.**
+  `transcribe_mms_baseline` and `transcribe_finetuned` had ~identical load→
+  forward→argmax→decode blocks; extracted `_ctc_transcribe(model, processor,
+  device, audio_path)`. Both now differ only in how they load/cache the model.
+  Behavior identical (verified by import + source inspection).
+- **Coverage: `benchmark.evaluate_model` was untested** despite being the core
+  benchmark loop. It takes a pluggable `transcribe_fn`, so it's fully testable
+  with a fake transcriber — no model/audio/network. Added `TestEvaluateModel`
+  (7 tests): perfect/empty/erroring transcribers, the classical-vs-common macron
+  distinction, the 10-sample prediction cap, and the empty-test-set guard.
+- **Bug: empty test set → `np.mean([]) == nan`** (RuntimeWarning + invalid JSON
+  on save). Guarded with a `_mean` helper that returns `0.0` for an empty list
+  and coerces to a plain `float`.
+- **Nit:** fixed `download_dataset`'s mistyped `int = None` / `str = None`
+  annotations to `Optional[...]` (pure annotation, no runtime change).
+- **Tests:** 101 → **111**, all green (7 `evaluate_model` + 3 `test_requirements`).
+  Docs: ARCHITECTURE.md (benchmark row + testing paragraph) updated.
+
 ### 2026-06-18 02:11 UTC — Maintenance pass: vocab space-token bug, MPS inference, shared inference utils
 - **Bug: spurious literal-space token in the CTC vocab.** `build_ctc_vocabulary`
   added a `" "` token (id 5) *alongside* the `|` delimiter, but `encode_transcript`

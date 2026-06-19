@@ -1,23 +1,28 @@
 # LatinLLM Requirements
 # Latin ASR using fine-tuned MMS
+#
+# These are the *direct* imports of scripts/. Transitive dependencies (e.g.
+# `datasets`, pulled in by `evaluate`/`transformers`) are intentionally not
+# pinned here and are installed automatically.
 
 # Core ML
 torch>=2.0.0
-torchaudio>=2.0.0
-transformers>=4.30.0
-datasets>=2.14.0
+torchaudio>=2.0.0       # resampling in audio_utils.py
+transformers>=4.30.0    # Wav2Vec2-CTC / MMS model + processor
+
+# Dataset download & metadata parsing (prepare_dataset.py)
+huggingface_hub>=0.16.0  # hf_hub_download
+pandas>=1.5.0            # reads metadata.csv
 
 # Audio processing
-soundfile>=0.12.0
-librosa>=0.10.0
+soundfile>=0.12.0       # decoding (avoids the optional TorchCodec dependency)
 
 # Evaluation
-jiwer>=3.0.0
-evaluate>=0.4.0
+jiwer>=3.0.0            # WER/CER in benchmark.py
+evaluate>=0.4.0         # WER/CER in finetune_mms.compute_metrics
 
 # Testing
 pytest>=7.0.0
 
 # Utilities
 numpy>=1.24.0
-rich>=13.0.0
