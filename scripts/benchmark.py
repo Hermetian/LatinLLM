@@ -12,10 +12,9 @@ Usage:
 
 from pathlib import Path
 import json
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass
 
-import torch
 import numpy as np
 
 # Base paths - computed relative to this script's location
@@ -27,7 +26,7 @@ MODELS_DIR = PROJECT_ROOT / "models"
 # Import local modules (scripts/ is on sys.path when run as a script or via conftest)
 from orthography import to_common, normalize_text
 from audio_utils import load_audio
-from inference_utils import get_device
+from inference_utils import get_device, transcribe_waveform
 
 
 @dataclass
@@ -62,7 +61,7 @@ def compute_cer(reference: str, hypothesis: str) -> float:
     return cer(reference, hypothesis)
 
 
-def load_test_data(test_file: Path, num_samples: int = None) -> List[Dict]:
+def load_test_data(test_file: Path, num_samples: Optional[int] = None) -> List[Dict]:
     """Load test samples."""
     with open(test_file, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -74,27 +73,16 @@ def load_test_data(test_file: Path, num_samples: int = None) -> List[Dict]:
 
 
 def _ctc_transcribe(model, processor, device, audio_path: str) -> str:
-    """Run a loaded Wav2Vec2-CTC model on one clip and decode it to text.
+    """Load one clip from disk and transcribe it with a Wav2Vec2-CTC model.
 
     Shared inference body for both the baseline and the fine-tuned transcriber
     (the two differ only in how the model/processor are loaded). The clip is
     decoded to mono 16 kHz via the shared pipeline (see scripts/audio_utils.py),
-    a forward pass runs on ``device``, and the processor collapses the greedy CTC
-    output (repeats / blank / ``|`` -> space) into a transcript.
+    then handed to ``inference_utils.transcribe_waveform`` for the
+    forward-pass-and-decode that every inference path now shares.
     """
     waveform = load_audio(audio_path)
-
-    inputs = processor(
-        waveform,
-        sampling_rate=16000,
-        return_tensors="pt"
-    ).to(device)
-
-    with torch.no_grad():
-        logits = model(**inputs).logits
-
-    predicted_ids = torch.argmax(logits, dim=-1)
-    return processor.decode(predicted_ids[0])
+    return transcribe_waveform(model, processor, device, waveform)
 
 
 def transcribe_mms_baseline(audio_path: str, sample_rate: int = 16000) -> str:

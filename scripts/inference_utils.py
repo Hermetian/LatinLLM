@@ -15,10 +15,16 @@ Why this exists:
     The greedy CTC decoder also lived only inside check_predictions.py with no
     tests. It is a small, pure function and the core of how token IDs become text,
     so it belongs in a shared, unit-tested place.
+
+    ``transcribe_waveform`` is the shared "run the model on one clip" body. It
+    previously existed as near-identical copies in benchmark.py and
+    benchmark_udhr.py; centralizing it here means every inference path processes,
+    forwards, argmaxes and decodes a waveform identically.
 """
 
 import os
 from typing import Dict, List, Sequence
+import numpy as np
 
 
 def get_device() -> str:
@@ -79,3 +85,39 @@ def ctc_greedy_decode(
             chars.append(" " if char == word_delimiter else char)
         prev_id = token_id
     return "".join(chars)
+
+
+def transcribe_waveform(
+    model, processor, device, waveform: np.ndarray, sampling_rate: int = 16000
+) -> str:
+    """Run a loaded Wav2Vec2-CTC model on one in-memory waveform and decode it.
+
+    The shared inference body for every "give me the transcript" path
+    (benchmark.py, benchmark_udhr.py and the transcribe.py CLI): feature-extract
+    the waveform, run a forward pass on ``device``, take the per-frame argmax, and
+    let ``processor.decode`` apply the CTC collapse (drop repeats/blank, map the
+    ``|`` delimiter back to a space). The caller owns loading/decoding the audio
+    (see :func:`audio_utils.load_audio`) and putting ``model`` in eval mode.
+
+    Args:
+        model: A loaded ``Wav2Vec2ForCTC`` already moved to ``device``.
+        processor: The matching ``Wav2Vec2Processor`` (its tokenizer/vocab must
+            pair with ``model``; a fine-tuned model dir saves its own).
+        device: Torch device string (e.g. from :func:`get_device`).
+        waveform: 1-D mono float waveform sampled at ``sampling_rate``.
+        sampling_rate: Sample rate of ``waveform`` in Hz.
+
+    Returns:
+        The decoded transcript string.
+    """
+    import torch
+
+    inputs = processor(
+        waveform, sampling_rate=sampling_rate, return_tensors="pt"
+    ).to(device)
+
+    with torch.no_grad():
+        logits = model(**inputs).logits
+
+    predicted_ids = torch.argmax(logits, dim=-1)
+    return processor.decode(predicted_ids[0])

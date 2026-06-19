@@ -29,6 +29,9 @@ python scripts/finetune_mms.py --epochs 10
 
 # Evaluate fine-tuned model
 python scripts/benchmark.py
+
+# Transcribe your own audio with a fine-tuned model
+python scripts/transcribe.py my_clip.wav --model models/mms-latin
 ```
 
 ## Project Structure
@@ -39,8 +42,10 @@ LatinLLM/
 │   ├── orthography.py        # Classical/Common Latin conversions + CTC vocab
 │   ├── audio_utils.py        # Shared load → mono → 16kHz resample helper
 │   ├── prepare_dataset.py    # Download & prepare Latin-Audio
+│   ├── inference_utils.py    # Device selection + shared transcribe/decode helpers
 │   ├── finetune_mms.py       # Fine-tune MMS for Latin (two-phase)
 │   ├── benchmark.py          # Evaluate models (WER/CER)
+│   ├── transcribe.py         # Transcribe arbitrary audio files (user-facing CLI)
 │   ├── benchmark_udhr.py     # Quick single-clip smoke test
 │   ├── check_predictions.py  # Manual word-boundary spot check
 │   └── diagnose_warmstart.py # lm_head warm-start diagnostic
@@ -63,6 +68,26 @@ pytest
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for a detailed overview of the training
 pipeline, CTC vocabulary, two-phase fine-tuning, and Apple MPS workarounds.
+
+## Transcription
+
+To transcribe your own audio with a fine-tuned model, use `transcribe.py` — the
+simplest inference entry point (no prepared dataset or fixtures required):
+
+```bash
+# One file (prints just the transcript)
+python scripts/transcribe.py clip.wav --model models/mms-latin-hf-best-full
+
+# Several files at once (each line is prefixed with its path)
+python scripts/transcribe.py a.wav b.flac --model models/mms-latin
+
+# Strip macrons from the output, or print the raw model output
+python scripts/transcribe.py clip.wav --orthography common
+python scripts/transcribe.py clip.wav --raw
+```
+
+It picks the best device automatically (CUDA → Apple MPS → CPU) and accepts any
+audio format libsndfile can decode (wav/flac/ogg/...).
 
 ## Orthography
 

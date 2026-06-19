@@ -6,6 +6,34 @@ Session memory for persisting context across compactions.
 
 ## Session Summaries
 
+### 2026-06-19 07:51 UTC — Maintenance pass: user-facing transcribe CLI + unify inference body
+- **Feature: new `scripts/transcribe.py`** — the simplest inference entry point.
+  Every existing inference script needs a fixture (`benchmark.py` → `test.json`,
+  `check_predictions.py` → hardcoded segment refs, `benchmark_udhr.py` →
+  a downloaded archive.org clip), so there was no way to just transcribe an
+  arbitrary file. The new CLI takes audio path(s) + `--model`, picks the device
+  (cuda→mps→cpu), and prints transcripts. Flags: `--orthography classical|common`,
+  `--raw`. Validates the model dir AND all audio paths *up front* (fail-fast
+  `FileNotFoundError`) before the slow model load.
+- **Refactor: unified the last duplicated inference body.** Extracted
+  `inference_utils.transcribe_waveform(model, processor, device, waveform, sr=16000)`
+  — the process→forward→argmax→`processor.decode` block that existed as
+  near-copies in `benchmark._ctc_transcribe` and `benchmark_udhr.transcribe_mms_italian`.
+  Both now call it (and so does the new CLI), so all three decode identically.
+  Removed the now-unused `import torch` from both benchmark scripts.
+- **Nit:** `benchmark.load_test_data`'s `num_samples: int = None` → `Optional[int]`
+  (matches the earlier `download_dataset` fix; added `Optional` to the import).
+- **Wet-tested for real.** Ran `transcribe.py` (offline) against the on-disk
+  3.86 GB `models/mms-latin-hf-best-full/` on real segments — loaded on **MPS**,
+  good output (e.g. ref "dardanidēs contrā furit" → "dar danidēs contrā furit";
+  "vāde ait ō fēlīx nātī pietāte" → "vad ait ō felīx nātī pietāte"). Verified
+  single-file (bare transcript) vs multi-file (path-prefixed) output, `--orthography
+  common` (macrons stripped), and both `FileNotFoundError` paths.
+- **Tests:** 122 → **131**. `TestTranscribeWaveform` (5, fake model/processor pin
+  the argmax/row-0/device/sampling-rate wiring) + `tests/test_transcribe.py` (4,
+  fail-fast validation, hermetic — no model load). Docs: README (Quick Start +
+  Transcription section + structure), ARCHITECTURE.md (components + testing).
+
 ### 2026-06-18 — Maintenance pass: pin collate_fn (the fragile training collator)
 - **Coverage: `finetune_mms.collate_fn` was untested** despite ARCHITECTURE.md
   flagging it as the most fragile part of training — it bakes in several silent
@@ -156,7 +184,13 @@ Session memory for persisting context across compactions.
 - **Inference device:** use `inference_utils.get_device()` (cuda→mps→cpu, sets
   `PYTORCH_ENABLE_MPS_FALLBACK`) everywhere we run a model for inference; MPS
   forward passes are fine (only CTC *loss* needs the CPU fallback). Greedy decode
-  helper is `inference_utils.ctc_greedy_decode`.
+  helper is `inference_utils.ctc_greedy_decode`. The shared
+  forward-pass-and-decode body is `inference_utils.transcribe_waveform(model,
+  processor, device, waveform, sr=16000)` — used by `benchmark.py`,
+  `benchmark_udhr.py` and the `transcribe.py` CLI (uses `processor.decode`);
+  `check_predictions.py` keeps its own manual `ctc_greedy_decode` path on purpose
+  (it inspects raw decoding). The user-facing single-file/multi-file transcription
+  entry point is `scripts/transcribe.py`.
 - **MPS is fragile (training):** CTC loss uses CPU fallback, fp16/masking/HF-eval
   are disabled, and `CTCTrainer` guards against NaN/Inf. See `ARCHITECTURE.md` and
   `AGENTS.md`.

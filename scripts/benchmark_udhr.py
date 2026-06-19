@@ -12,7 +12,6 @@ Usage:
 from pathlib import Path
 import json
 
-import torch
 import numpy as np
 
 # Base paths
@@ -23,7 +22,7 @@ UDHR_DIR = DATA_DIR / "test" / "udhr_sample"
 # Import local modules
 from orthography import to_common, normalize_text
 from audio_utils import load_audio
-from inference_utils import get_device
+from inference_utils import get_device, transcribe_waveform
 
 
 def transcribe_mms_italian(waveform: np.ndarray, sample_rate: int = 16000) -> str:
@@ -45,20 +44,10 @@ def transcribe_mms_italian(waveform: np.ndarray, sample_rate: int = 16000) -> st
 
     print(f"Running inference on {device}...")
 
-    # Process audio
-    inputs = processor(
-        waveform,
-        sampling_rate=sample_rate,
-        return_tensors="pt"
-    ).to(device)
-
-    with torch.no_grad():
-        logits = model(**inputs).logits
-
-    predicted_ids = torch.argmax(logits, dim=-1)
-    transcription = processor.decode(predicted_ids[0])
-
-    return transcription
+    # Forward-pass-and-decode via the shared inference body (see
+    # scripts/inference_utils.py) so this smoke test stays in lockstep with
+    # benchmark.py and transcribe.py.
+    return transcribe_waveform(model, processor, device, waveform, sample_rate)
 
 
 def compute_metrics(reference: str, hypothesis: str):

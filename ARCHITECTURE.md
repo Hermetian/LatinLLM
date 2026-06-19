@@ -26,11 +26,12 @@ benchmark.py        ──►  WER / CER (classical & common)      benchmark_udh
 |--------|----------------|
 | `orthography.py` | Convert between **Classical** (macrons: ā ē ī ō ū ȳ) and **Common** (no macrons) Latin, normalize text, and build the character-level CTC vocabulary. |
 | `audio_utils.py` | Shared audio pipeline: decode (soundfile, which avoids the optional TorchCodec dep) → **mono** → **resample to 16 kHz**. `prepare_waveform` is the in-memory entry point (used by data prep), `load_audio` wraps it for files (used by training/eval and the UDHR smoke test). Every call site collapses channels **before** resampling, so behavior is identical and the channel-axis-resampling bug class is impossible. |
-| `inference_utils.py` | Shared inference helpers: `get_device()` (prefers CUDA → **MPS** → CPU, and enables the MPS CPU-fallback) and `ctc_greedy_decode()` (pure best-path CTC decode: collapse repeats, drop blank, `\|` → space). Used by every inference script so they all use the GPU when available. |
+| `inference_utils.py` | Shared inference helpers: `get_device()` (prefers CUDA → **MPS** → CPU, and enables the MPS CPU-fallback), `ctc_greedy_decode()` (pure best-path CTC decode: collapse repeats, drop blank, `\|` → space), and `transcribe_waveform()` (the one forward-pass-and-decode body every "give me the transcript" path runs). Used by every inference script so they all use the GPU when available and decode identically. |
 | `prepare_dataset.py` | Download the HF dataset, normalize transcripts, filter by duration, deduplicate, split 80/10/10, write **canonical mono 16 kHz** clips (via `audio_utils.prepare_waveform`), and emit JSON splits + `vocab.json`. |
 | `finetune_mms.py` | Two-phase adapter fine-tuning with a custom CTC trainer (see below). |
-| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model on the chosen device (`inference_utils.get_device`); report WER/CER in both orthographies via `jiwer`. Both transcribers share one `_ctc_transcribe` inference body (load → forward → decode); `evaluate_model` is the device-free aggregation loop (pluggable `transcribe_fn`). |
-| `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip (shares `audio_utils`/`inference_utils`). |
+| `benchmark.py` | Evaluate the Italian baseline and/or a fine-tuned model on the chosen device (`inference_utils.get_device`); report WER/CER in both orthographies via `jiwer`. Both transcribers share one `_ctc_transcribe` body (load clip → `inference_utils.transcribe_waveform`); `evaluate_model` is the device-free aggregation loop (pluggable `transcribe_fn`). |
+| `transcribe.py` | User-facing CLI: transcribe one or more arbitrary audio files with a fine-tuned model. The simplest inference entry point — unlike `benchmark.py`/`check_predictions.py`/`benchmark_udhr.py` it needs no prepared dataset or fixed fixtures. Validates the model dir and audio paths up front, then reuses `audio_utils.load_audio` + `inference_utils.transcribe_waveform`. |
+| `benchmark_udhr.py` | Lightweight smoke test against a single archive.org Latin clip (shares `audio_utils`/`inference_utils`, including `transcribe_waveform`). |
 | `check_predictions.py` | Ad-hoc utility to confirm a model emits word boundaries (spaces), via `inference_utils.ctc_greedy_decode`. Not a unit test. |
 | `diagnose_warmstart.py` | Diagnostic for lm_head warm-start / blank-bias behavior. |
 
@@ -95,8 +96,10 @@ mono/resample helpers, `prepare_samples` audio writing, dataset split/dedup, the
 CTC label-encoding contract (`encode_transcript` / `encode_and_pad_labels`), the
 training collator `collate_fn` (its MPS workarounds — no attention mask, float32
 input, `-100` label padding — exercised against a locally-built processor, no
-model download), the device-selection and greedy-CTC-decode helpers
-(`inference_utils`), the WER/CER
+model download), the device-selection, greedy-CTC-decode and `transcribe_waveform`
+helpers (`inference_utils`; the last driven by fake model/processor objects so the
+forward→argmax→decode wiring is pinned with no model), the `transcribe.py` CLI's
+fail-fast model/audio validation, the WER/CER
 metric wrappers, and the `benchmark.evaluate_model` aggregation loop (driven by a
 fake `transcribe_fn`, so no model is needed). A `test_requirements.py` guard
 AST-scans every `scripts/*.py` for its third-party imports (including lazy

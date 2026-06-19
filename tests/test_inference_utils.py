@@ -8,11 +8,13 @@ its collapse/blank/word-boundary rules are pinned here.
 """
 
 import os
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
-from inference_utils import get_device, ctc_greedy_decode
+from inference_utils import get_device, ctc_greedy_decode, transcribe_waveform
 
 
 @pytest.fixture(autouse=True)
@@ -100,3 +102,95 @@ class TestCtcGreedyDecode:
             [0, 0, 1, 2, 0], id_to_char, blank_id=1, word_delimiter="<sep>"
         )
         assert out == "x x"
+
+
+class _FakeInputs(dict):
+    """Stand-in for a BatchFeature: a dict that records the device it was moved
+    to and supports ``**inputs`` unpacking into the model call."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.moved_to = None
+
+    def to(self, device):
+        self.moved_to = device
+        return self
+
+
+class _FakeProcessor:
+    """Minimal processor capturing how transcribe_waveform feeds it audio and
+    decodes ids. ``decode`` here is a plain id->char map (no CTC collapse) so the
+    test pins the argmax/row-selection wiring, not processor.decode's internals
+    (those are covered by ctc_greedy_decode)."""
+
+    def __init__(self, id_to_char):
+        self._id_to_char = id_to_char
+        self.seen_sampling_rate = None
+        self.last_inputs = None
+
+    def __call__(self, waveform, sampling_rate, return_tensors):
+        self.seen_sampling_rate = sampling_rate
+        self.return_tensors = return_tensors
+        self.last_inputs = _FakeInputs(input_values=torch.as_tensor(waveform).float())
+        return self.last_inputs
+
+    def decode(self, ids):
+        return "".join(self._id_to_char.get(int(i), "?") for i in ids)
+
+
+class _FakeModel:
+    """Returns fixed logits and records the kwargs it was forwarded."""
+
+    def __init__(self, logits):
+        self._logits = logits
+        self.seen_kwargs = None
+
+    def __call__(self, **kwargs):
+        self.seen_kwargs = kwargs
+        return SimpleNamespace(logits=self._logits)
+
+
+class TestTranscribeWaveform:
+    """The shared inference body: feature-extract -> forward -> per-frame argmax
+    -> processor.decode. Driven by fakes so no real model/audio is needed."""
+
+    @staticmethod
+    def _logits():
+        # (batch=1, time=3, vocab=3); per-frame argmax -> [2, 0, 1].
+        return torch.tensor(
+            [[[0.1, 0.2, 0.9], [0.9, 0.1, 0.0], [0.0, 0.8, 0.1]]]
+        )
+
+    def test_argmaxes_and_decodes_to_text(self):
+        proc = _FakeProcessor({0: "a", 1: "b", 2: "c"})
+        model = _FakeModel(self._logits())
+        out = transcribe_waveform(model, proc, "cpu", np.zeros(8, dtype=np.float32))
+        # argmax per frame [2, 0, 1] -> "c", "a", "b".
+        assert out == "cab"
+
+    def test_moves_inputs_to_device(self):
+        proc = _FakeProcessor({0: "a", 1: "b", 2: "c"})
+        model = _FakeModel(self._logits())
+        transcribe_waveform(model, proc, "meta", np.zeros(8, dtype=np.float32))
+        assert proc.last_inputs.moved_to == "meta"
+
+    def test_forwards_processor_output_to_model(self):
+        proc = _FakeProcessor({0: "a", 1: "b", 2: "c"})
+        model = _FakeModel(self._logits())
+        transcribe_waveform(model, proc, "cpu", np.zeros(8, dtype=np.float32))
+        # The model is called with exactly the (device-moved) processor inputs.
+        assert "input_values" in model.seen_kwargs
+
+    def test_defaults_to_16k_sampling_rate(self):
+        proc = _FakeProcessor({0: "a"})
+        model = _FakeModel(self._logits())
+        transcribe_waveform(model, proc, "cpu", np.zeros(8, dtype=np.float32))
+        assert proc.seen_sampling_rate == 16000
+
+    def test_sampling_rate_is_passed_through(self):
+        proc = _FakeProcessor({0: "a"})
+        model = _FakeModel(self._logits())
+        transcribe_waveform(
+            model, proc, "cpu", np.zeros(8, dtype=np.float32), sampling_rate=8000
+        )
+        assert proc.seen_sampling_rate == 8000
